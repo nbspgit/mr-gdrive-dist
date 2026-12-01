@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """install.py — единственный установщик gdrive (D19).
 
-    python install.py [--skip-login] [--skip-init] [--version X.Y.Z]
+    python install.py [--skip-login] [--skip-drives] [--version X.Y.Z]
 
 Шаги: wheel из GitHub Releases (с проверкой sha256) → venv в фиксированном каталоге →
-команда `gdrive` в PATH → skill для Claude Code → login → init --sa → refresh --full →
-auth-check.
+команда `gdrive` в PATH → skill для Claude Code → login → drives-update (все диски из
+манифеста пакета, первичная индексация новых) → auth-check.
+
+Список дисков живёт в пакете (`gdrive/assets/drives.json`, D41), а не здесь: новые диски
+доходят до машин обычным `gdrive self-update`. Повторный запуск установщика добавляет
+недостающие диски и не трогает существующие.
 
 Не требует git, SSH-ключей и прав администратора. Только стандартная библиотека.
 Поддерживается официальное расширение Claude Code (`anthropic.claude-code`).
@@ -29,9 +33,8 @@ from pathlib import Path
 DIST_REPO = "nbspgit/mr-gdrive-dist"
 RELEASES_API = f"https://api.github.com/repos/{DIST_REPO}/releases"
 
-# Параметры рабочего диска (docs/30, docs/80)
-DRIVE_ID = "0ALT1e6KliEMJUk9PVA"
-SERVICE_ACCOUNT = "agent-orange-rw@mr-gdrive-agents.iam.gserviceaccount.com"
+# Первая версия gdrive с командой drives-update (манифест дисков в пакете, D41)
+MIN_DRIVES_VERSION = "0.7.0"
 
 IS_WINDOWS = platform.system() == "Windows"
 
@@ -282,17 +285,15 @@ def run_gdrive(*args: str) -> int:
         return 70
 
 
-def post_install(skip_login: bool, skip_init: bool) -> int:
+def post_install(skip_login: bool, skip_drives: bool) -> int:
     print()
     print("  Установка skill для Claude Code...")
     run_gdrive("install-assets")
 
-    init_cmd = f"gdrive init {DRIVE_ID} --sa {SERVICE_ACCOUNT}"
     if skip_login:
-        warn("Пропущены login/init/refresh (--skip-login). Выполните вручную:")
+        warn("Пропущены login и подключение дисков (--skip-login). Выполните вручную:")
         print("      gdrive login")
-        print(f"      {init_cmd}")
-        print("      gdrive refresh --full")
+        print("      gdrive drives-update")
         return 0
 
     print()
@@ -302,34 +303,36 @@ def post_install(skip_login: bool, skip_init: bool) -> int:
         warn("Вход не выполнен. Повторите: gdrive login (нужен браузер на этой машине)")
         return 4
 
-    if not skip_init:
-        rc = run_gdrive("init", DRIVE_ID, "--sa", SERVICE_ACCOUNT)
-        if rc != 0:
-            warn(f"init не выполнен; повторите: {init_cmd}")
-            return rc
-
-    print()
-    print("  Первичная индексация диска...")
-    refresh_rc = run_gdrive("refresh", "--full")
-    if refresh_rc != 0:
-        warn("refresh --full не удался (см. сообщение выше)")
+    drives_rc = 0
+    if not skip_drives:
+        print()
+        print("  Подключение дисков и первичная индексация (может занять несколько минут)...")
+        drives_rc = run_gdrive("drives-update")
+        if drives_rc == 2:
+            warn(f"В этой версии gdrive нет drives-update: нужна {MIN_DRIVES_VERSION}+ "
+                 "(установите без --version или выполните gdrive self-update)")
+        elif drives_rc != 0:
+            warn("Диски подключены не полностью (см. сообщения выше); повторите: gdrive drives-update")
 
     print()
     print("  Проверка авторизации...")
     auth_rc = run_gdrive("auth-check")
-    if 5 in (auth_rc, refresh_rc):
+    if 5 in (auth_rc, drives_rc):
         print()
         warn("PERMISSION_DENIED: вероятно, этот IP вне разрешённого периметра VPC-SC.")
         print("      Подключитесь через RDP-сервер или рабочий VPN и повторите:")
-        print("      gdrive auth-check")
-    return auth_rc or refresh_rc
+        print("      gdrive drives-update && gdrive auth-check")
+    return auth_rc or drives_rc
 
 
 def main() -> None:
     _reconfigure_stdout()
     ap = argparse.ArgumentParser(description="Установка gdrive")
     ap.add_argument("--skip-login", action="store_true", help="только установить, без входа")
-    ap.add_argument("--skip-init", action="store_true", help="не выполнять gdrive init")
+    ap.add_argument(
+        "--skip-drives", "--skip-init", dest="skip_drives", action="store_true",
+        help="не подключать диски (gdrive drives-update)",
+    )
     ap.add_argument("--version", help="конкретная версия (по умолчанию — последняя)")
     args = ap.parse_args()
 
@@ -349,14 +352,14 @@ def main() -> None:
         create_venv_and_install(wheel)
 
     ensure_on_path()
-    rc = post_install(args.skip_login, args.skip_init)
+    rc = post_install(args.skip_login, args.skip_drives)
 
     print()
     print("========================================")
     print(" ✓ Установка завершена" if rc == 0 else " ⚠ Установка завершена с замечаниями")
     print("========================================")
     print()
-    print(' Дальше:  gdrive find "запрос"   |   gdrive doctor   |   gdrive self-update')
+    print(' Дальше:  gdrive find "запрос"   |   gdrive drives   |   gdrive doctor   |   gdrive self-update')
     print()
     sys.exit(0 if rc == 0 else rc)
 
